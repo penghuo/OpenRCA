@@ -5,7 +5,6 @@ import argparse
 project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, project_root)
 from main.evaluate import evaluate
-from rca.api_router import configs
 
 from datetime import datetime
 from loguru import logger
@@ -18,7 +17,12 @@ def handler(signum, frame):
 
 def main(args, uid, dataset):
 
-    from rca.baseline.rca_agent.rca_agent import RCA_Agent
+    if args.agent == "standard":
+        from rca.baseline.rca_agent.rca_agent import RCA_Agent
+        from rca.api_router import configs
+    elif args.agent == "kiro":
+        from rca.baseline.rca_agent.kiro_agent import run_kiro_agent
+        configs = None
     import rca.baseline.rca_agent.prompt.agent_prompt as ap
     if dataset == "Telecom":
         import rca.baseline.rca_agent.prompt.basic_prompt_Telecom as bp
@@ -27,10 +31,12 @@ def main(args, uid, dataset):
     elif dataset == "Market/cloudbed-1" or dataset == "Market/cloudbed-2":
         import rca.baseline.rca_agent.prompt.basic_prompt_Market as bp
 
+    tag = "kiro" if args.agent == "kiro" else args.tag
+    model_tag = "sisyphus" if args.agent == "kiro" else configs['MODEL'].split('/')[-1]
     inst_file = f"dataset/{dataset}/query.csv"
     gt_file = f"dataset/{dataset}/record.csv"
-    eval_file = f"test/result/{dataset}/agent-{args.tag}-{configs['MODEL'].split('/')[-1]}.csv"
-    obs_path = f"test/monitor/{dataset}/agent-{args.tag}-{configs['MODEL'].split('/')[-1]}"
+    eval_file = f"test/result/{dataset}/agent-{tag}-{model_tag}.csv"
+    obs_path = f"test/monitor/{dataset}/agent-{tag}-{model_tag}"
     unique_obs_path = f"{obs_path}/{uid}"
 
     instruct_data = pd.read_csv(inst_file)
@@ -66,7 +72,7 @@ def main(args, uid, dataset):
 
     signal.signal(signal.SIGALRM, handler)
     logger.info(f"Using dataset: {dataset}")
-    logger.info(f"Using model: {configs['MODEL'].split('/')[-1]}")
+    logger.info(f"Using model: {model_tag}")
     
     for idx, row in instruct_data.iterrows():
 
@@ -99,15 +105,19 @@ def main(args, uid, dataset):
             logger.add(logfile, colorize=True, enqueue=True, level="INFO")
             logger.debug('\n' + "#"*80 + f"\n{uuid}: {task_index}\n" + "#"*80)
             try: 
-                signal.alarm(args.timeout)
-
-                agent = RCA_Agent(ap, bp)
-                prediction, trajectory, prompt = agent.run(instruction, 
-                                                       logger, 
-                                                       max_step=args.controller_max_step, 
-                                                       max_turn=args.controller_max_turn)
-                
-                signal.alarm(0)
+                if args.agent == "kiro":
+                    # kiro path uses subprocess timeout, not SIGALRM
+                    prediction, raw_output, prompt_str = run_kiro_agent(instruction, ap, bp, logger, args.timeout)
+                    trajectory = [{'code': 'kiro-cli', 'result': raw_output}]
+                    prompt = [{'role': 'user', 'content': prompt_str}]
+                else:
+                    signal.alarm(args.timeout)
+                    agent = RCA_Agent(ap, bp)
+                    prediction, trajectory, prompt = agent.run(instruction, 
+                                                           logger, 
+                                                           max_step=args.controller_max_step, 
+                                                           max_turn=args.controller_max_turn)
+                    signal.alarm(0)
 
                 for step in trajectory:
                     code_cell = nbf.new_code_cell(step['code'])
@@ -177,11 +187,13 @@ if __name__ == "__main__":
     parser.add_argument("--controller_max_turn", type=int, default=5)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--tag", type=str, default='rca')
+    parser.add_argument("--agent", type=str, default="standard", choices=["standard", "kiro"])
     parser.add_argument("--auto", type=bool, default=False)
 
     args = parser.parse_args()
 
     if args.auto:
+        from rca.api_router import configs
         print(f"Auto mode is on. Model is fixed to {configs['MODEL']}")
         datasets = ["Market/cloudbed-1", "Market/cloudbed-2", "Bank", "Telecom"]
         for dataset in datasets:
