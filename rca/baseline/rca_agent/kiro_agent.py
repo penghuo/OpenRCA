@@ -109,21 +109,22 @@ def run_kiro_agent(instruction, ap, bp, logger, timeout=600):
     """
     prompt = build_kiro_prompt(instruction, ap, bp)
 
-    # Write prompt to temp file to avoid shell escaping issues
+    # kiro-cli requires a TTY on stdout; use 'script' as a PTY wrapper.
     tmp = tempfile.NamedTemporaryFile(mode='w', suffix='.md', delete=False, encoding='utf-8')
     try:
         tmp.write(prompt)
         tmp.close()
 
-        with open(tmp.name, 'r') as stdin_file:
-            result = subprocess.run(
-                ['kiro-cli', 'chat', '--no-interactive', '--trust-all-tools', '--agent', 'sisyphus'],
-                stdin=stdin_file,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=timeout,
-            )
+        result = subprocess.run(
+            ['script', '-qc',
+             f'kiro-cli chat --no-interactive --trust-all-tools --agent sisyphus < {tmp.name}',
+             '/dev/null'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+        )
         output = result.stdout or ""
 
         # Strip ANSI escape codes
@@ -133,9 +134,18 @@ def run_kiro_agent(instruction, ap, bp, logger, timeout=600):
         prediction = _extract_prediction(output)
         return (prediction, output, prompt)
 
-    except subprocess.TimeoutExpired:
-        logger.error(f"kiro-cli timed out after {timeout}s")
-        return ("Timeout. No root cause found.", "", prompt)
+    except subprocess.TimeoutExpired as e:
+        partial = e.stdout or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode('utf-8', errors='replace')
+        partial = re.sub(r'\x1b(?:\[[0-9;]*[A-Za-z]|\].*?\x07|\[[\?][0-9;]*[A-Za-z])', '', partial)
+        # Try to extract prediction from partial output
+        prediction = _extract_prediction(partial)
+        if "No prediction" in prediction:
+            logger.error(f"kiro-cli timed out after {timeout}s")
+            return ("Timeout. No root cause found.", partial, prompt)
+        logger.warning(f"kiro-cli timed out after {timeout}s but prediction extracted from partial output")
+        return (prediction, partial, prompt)
     except Exception as e:
         logger.error(f"kiro-cli error: {e}")
         return ("Error. No root cause found.", str(e), prompt)
