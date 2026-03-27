@@ -76,10 +76,15 @@ def main(args, uid, dataset):
     
     for idx, row in instruct_data.iterrows():
 
-        if idx < args.start_idx:
+        retry_set = set(map(int, args.retry_ids.split(','))) if args.retry_ids else None
+        if args.retry_ids:
+            if idx not in retry_set:
                 continue
-        if idx > args.end_idx:
-            break
+        else:
+            if idx < args.start_idx:
+                continue
+            if idx > args.end_idx:
+                break
         
         instruction = row["instruction"]
         task_index = row["task_index"]
@@ -183,6 +188,8 @@ if __name__ == "__main__":
     parser.add_argument("--sample_num", type=int, default=1)
     parser.add_argument("--start_idx", type=int, default=0)
     parser.add_argument("--end_idx", type=int, default=150)
+    parser.add_argument("--retry-ids", dest="retry_ids", type=str, default=None,
+                        help="Comma-separated row IDs to retry (e.g. '4,5,8')")
     parser.add_argument("--controller_max_step", type=int, default=25)
     parser.add_argument("--controller_max_turn", type=int, default=5)
     parser.add_argument("--timeout", type=int, default=600)
